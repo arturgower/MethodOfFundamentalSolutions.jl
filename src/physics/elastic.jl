@@ -149,5 +149,77 @@ function greens_gradient(
         end
     for i = 1:2, l = 1:2, k = 1:2]
 
-    return grad_Σn 
+    return grad_Σn
+end
+
+# ∂U_ij/∂x_k of the displacement kernel, as an array indexed (i, j, k). With
+# U_ij = [(3-4ν) log r δ_ij - x_i x_j / r²] / (8πμ(1-ν)):
+#   ∂U_ij/∂x_k = [(3-4ν) δ_ij x_k / r² - (δ_ik x_j + x_i δ_jk) / r² + 2 x_i x_j x_k / r⁴] / (8πμ(1-ν))
+function greens_gradient(
+    displace::DisplacementType,
+    medium::Elastostatic{2,T},
+    x::SVector{2,T},
+    outward_normal = SVector{2,T}(0, 0)
+) where T
+
+    μ = medium.ρ * medium.cs^2
+    λ = medium.ρ * medium.cp^2 - 2μ
+    ν = λ / (2λ + 2μ)
+
+    inv_r2 = one(T) / dot(x,x)
+    inv_r4 = inv_r2 * inv_r2
+
+    grad_U = [
+        begin
+            δ_ij = T(i == j)
+            δ_ik = T(i == k)
+            δ_jk = T(j == k)
+
+            (3 - 4ν) * δ_ij * x[k] * inv_r2 -
+                (δ_ik * x[j] + x[i] * δ_jk) * inv_r2 +
+                2 * x[i] * x[j] * x[k] * inv_r4
+        end
+    for i = 1:2, j = 1:2, k = 1:2]
+
+    return grad_U ./ (8pi * μ * (1 - ν))
+end
+
+# ∂E_il/∂x_k of the strain kernel, as an array indexed (i, l, k), with the strain direction s
+# held fixed. Writing E_il = A_il / (16πμ(1-ν) r²), where A_il is the bracket of `greens`:
+#   ∂E_il/∂x_k = [∂A_il/∂x_k / r² - 2 x_k A_il / r⁴] / (16πμ(1-ν))
+function greens_gradient(
+    strain::StrainType,
+    medium::Elastostatic{2,T},
+    x::SVector{2,T},
+    strain_direction::SVector
+) where T
+
+    s = strain_direction
+    μ = medium.ρ * medium.cs^2
+    λ = medium.ρ * medium.cp^2 - 2μ
+    ν = λ / (2λ + 2μ)
+
+    inv_r2 = one(T) / dot(x,x)
+    inv_r4 = inv_r2 * inv_r2
+    xs = dot(x,s)
+
+    grad_Es = [
+        begin
+            δ_li = T(l == i)
+            δ_ik = T(i == k)
+            δ_lk = T(l == k)
+
+            A = (3 - 4ν) * (xs * δ_li + x[i] * s[l]) - 2 * x[l] * s[i] - s[l] * x[i] -
+                xs * δ_li + 4 * xs * x[i] * x[l] * inv_r2
+
+            ∂A = (3 - 4ν) * (s[k] * δ_li + δ_ik * s[l]) - 2 * δ_lk * s[i] - s[l] * δ_ik -
+                s[k] * δ_li +
+                4 * (s[k] * x[i] * x[l] + xs * δ_ik * x[l] + xs * x[i] * δ_lk) * inv_r2 -
+                8 * xs * x[i] * x[l] * x[k] * inv_r4
+
+            ∂A * inv_r2 - 2 * x[k] * A * inv_r4
+        end
+    for i = 1:2, l = 1:2, k = 1:2]
+
+    return grad_Es ./ (16pi * μ * (1 - ν))
 end
