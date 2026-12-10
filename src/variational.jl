@@ -192,7 +192,7 @@ the boundary lives in `boundary_shape`.
 - `misfit_ratio`: the noise-weighted expected misfit R/N_g of eq. (R); ≈ 1 at convergence
   when the model is consistent with the known noise level.
 """
-struct VariationalSolution{FS <: FundamentalSolution, BS <: BoundaryShape, T <: Real}
+struct VariationalSolution{FS <: FundamentalSolution, BS <: Union{BoundaryShape, Tuple}, T <: Real}
     fsol::FS
     boundary_shape::BS
     prior_precisions::Vector{T}
@@ -332,6 +332,30 @@ function _data_and_noise(bd::BoundaryData, FD::Int, iscomplex::Bool)
     return g0, noise
 end
 
+#Generalising for tuples
+
+function _data_and_noise(bds::Tuple, FD::Int, iscomplex::Bool)
+    # the (data, noise) of each block, from the single-block method
+    parts = [_data_and_noise(bd, FD, iscomplex) for bd in bds]
+    g0 = vcat([g for (g, noise) in parts]...)
+    noises = [noise for (g, noise) in parts]
+
+    if iscomplex
+        # each block gives its variances as [Re; Im], each half as long as its data g; the
+        # joined model needs the Re parts of all blocks before all the Im parts
+        re = vcat([s2[1:length(g)] for (g, s2) in parts]...)
+        im_ = vcat([s2[(length(g) + 1):end] for (g, s2) in parts]...)
+        return g0, vcat(re, im_)
+    end
+
+    # keep the fast diagonal path when every block has independent noise; otherwise join the
+    # blocks into one block-diagonal (correlated) covariance
+    all(n -> n isa AbstractVector, noises) && return g0, vcat(noises...)
+    Σf = cat([n isa AbstractVector ? Matrix(Diagonal(n)) : Matrix(n) for n in noises]...; dims = (1, 2))
+    noise = Symmetric(Σf)
+    return g0, noise
+end
+
 # Build the working model of `sim`: subtract the particular solution, stack [Re; Im] for
 # complex physics, and whiten by the known measurement noise. `use_ridge` says whether the
 # augmented design carries the Γ rows, which the whitened data pads with zeros.
@@ -382,10 +406,27 @@ function _working_model(sim::Simulation, use_ridge::Bool)
     )
 end
 
+#Calculate the covariance of the boundary points for one bd or a tuple of bds
+
+_points_cov(bd::BoundaryData) = cov(bd.boundary_shape.boundary_points)
+
+function _points_cov(bds::Tuple)
+    Σxs = [_points_cov(bd) for bd in bds]
+    certain = [Σx isa UniformScaling for Σx in Σxs]
+
+    all(certain) && return 0.0 * I
+    any(certain) && throw(ArgumentError(
+        "either every boundary block or none must carry a covariance on its boundary points"))
+
+    return cat([Matrix(Σx) for Σx in Σxs]...; dims = (1, 2))
+end
+
+
+
 # The diagonal Σ_x of the boundary prior, or `nothing` when the boundary is deterministic or
 # its covariance is to be ignored. Its presence is what turns the ridge Γ on.
 function _boundary_variances(sim::Simulation, solver::VariationalBayesianSolver)
-    Σx = cov(sim.boundary_data.boundary_shape.boundary_points)
+    Σx = _points_cov(sim.boundary_data)
     (Σx isa UniformScaling) && return nothing
     (solver.update_geometry_flag || solver.boundary_ridge_flag) || return nothing
     return Vector{Float64}(diag(Σx))
@@ -589,6 +630,19 @@ function _recenter_boundary(bd::BoundaryData{F, Dim}, μδx::AbstractVector) whe
         BoundaryShape(newpts, shape.normals, shape.interior_points),
         bd.fields
     )
+end
+
+# Re-center a tuple block by block: each block takes its own slice of μ_δx, in the order the
+# blocks' points were joined.
+function _recenter_boundary(bds::Tuple, μδx::AbstractVector)
+    new_bds = []
+    k = 0
+    for bd in bds
+        n = length(vcat(mean_points(bd)...))   # number of coordinates in this block
+        push!(new_bds, _recenter_boundary(bd, μδx[(k + 1):(k + n)]))
+        k += n
+    end
+    return Tuple(new_bds)
 end
 
 # MacKay/Tipping fixed-point update α = γ/μ², eq. (mackay_updates), with the EM update as a
@@ -877,6 +931,30 @@ function _select_columns(Φ::AbstractMatrix, model::WorkingModel, solver::Variat
     return α, elbo
 end
 
+
+function _posterior_shape(bd::BoundaryData, Σδx::AbstractMatrix)
+    shape = bd.boundary_shape
+    posterior_points = MvNormal(
+        Vector{Float64}(vcat(mean_points(bd)...)),
+        Symmetric(Σδx)
+    )
+    return BoundaryShape(posterior_points, shape.normals, shape.interior_points)
+end
+
+# Σδx is block diagonal per sensor, so each block's slice of it is its exact posterior
+function _posterior_shape(bds::Tuple, Σδx::AbstractMatrix)
+    new_shapes = []
+    k = 0
+    for bd in bds
+        n = length(vcat(mean_points(bd)...))   # number of coordinates in this block
+        push!(new_shapes, _posterior_shape(bd, Σδx[(k + 1):(k + n), (k + 1):(k + n)]))
+        k += n
+    end
+    return Tuple(new_shapes)
+end
+
+_input_shape(bd::BoundaryData) = bd.boundary_shape
+_input_shape(bds::Tuple) = Tuple([bd.boundary_shape for bd in bds])
 # ------------------------------------------------------------------------------------
 # solve: Phase 1 (select the sources), then Phase 2 (variational EM, Algorithm 1)
 # ------------------------------------------------------------------------------------
@@ -1057,14 +1135,9 @@ function solve(sim::Simulation{VariationalBayesianSolver, Dim}) where Dim
     # updated, the posterior of the boundary points is an MvNormal with the re-centered
     # boundary as mean and Σ_δx as covariance; otherwise the input shape is passed through
     boundary_shape = if learn_geometry
-        shape = bd.boundary_shape
-        posterior_points = MvNormal(
-            Vector{Float64}(vcat(mean_points(bd)...)),
-            Symmetric(boundary.cov)
-        )
-        BoundaryShape(posterior_points, shape.normals, shape.interior_points)
+        _posterior_shape(bd, boundary.cov)
     else
-        sim.boundary_data.boundary_shape
+        _input_shape(sim.boundary_data)
     end
 
     return VariationalSolution(
