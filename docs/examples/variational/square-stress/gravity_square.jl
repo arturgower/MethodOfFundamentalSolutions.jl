@@ -50,16 +50,17 @@
 #      an offset, a depth, or a regularisation parameter.
 #   2. PHASE 1 (SELECT), run ON ITS OWN with `max_iters = 0`, starts from an EMPTY basis and adds
 #      one coefficient at a time by the exact evidence criterion. It stops after 63 actions with
-#      12 sources. Measured against the exact stress on a grid inside the block that is already
-#      rms 0.18% against Tikhonov's 9.9%, worst point 0.47% against 38%.
+#      12 sources. Measured against the exact stress on a grid inside the block that is rms
+#      0.14% against Tikhonov's 9.9%, worst point 0.40% against 38%.
 #   3. PHASE 2 re-enters Algorithm 1 at the positions AND precisions Phase 1 finished with, and
-#      takes the rms down another quarter to 0.14%. Most of that is the EM re-estimation of the
-#      precisions rather than the moving; the M-step over the positions then slides the sources a
-#      median 0.19 and at most 1.3 boundary steps off the grid and takes the worst point down a
-#      further 12%. The interesting part is that THE EVIDENCE CANNOT SEE ANY OF IT: the bound
-#      ends within 0.01 nat of where Phase 1 left it, because Phase 1's precisions already
-#      maximize that same bound coordinate-wise. What improves is the field between the sensors,
-#      which no criterion evaluated ON the sensors can measure.
+#      FINDS NOTHING LEFT TO DO: the bound, the sources and the field all end exactly where
+#      Phase 1 left them. The EM re-estimation cannot move the precisions, because Phase 1's are
+#      already the coordinate-wise maximizers of that same bound. And the M-step over the
+#      positions accepts no step, for a reason worth knowing. The selected strengths are large —
+#      up to 1100 against a stress scale ρgH of 4.9 — and nearly cancel, so with q(a) held fixed
+#      the misfit is extremely stiff in the position of any one source: it only decreases for
+#      steps between 1/1024 and 5e-10 of the source's distance to the boundary, smallest for the
+#      strongest sources, and the descent tries nothing below 1/512 of that distance.
 #   4. THE LAYOUT IS PHYSICS, NOT AN OFFSET CURVE, AND IT IS SYMMETRIC. Nothing sits on a curve
 #      one step out from the boundary. The evidence puts eight sources ON THE VERTICAL AXIS, in
 #      stacks far above and far below the block — the far-field squeeze that puts a slab into
@@ -67,16 +68,14 @@
 #      the σ_xx the squeeze would otherwise leave behind. The problem is symmetric about x = 0
 #      and, with the noise realisation gone, so is the layout: Phase 1 selects a set that is
 #      symmetric to MACHINE PRECISION. It is a property of the problem rather than of the grid,
-#      too — candidate grids of 416, 1600 and 3552 points all select the same twelve. Phase 2's
-#      position M-step is the one part of this that does not respect the symmetry: it descends on
-#      one source at a time and drifts 0.7 steps out of symmetry in the flattest direction it
-#      has, while still improving the field.
-#   5. THE ANSWER IS A POSTERIOR, and it stays calibrated even though the noise it is sized for
-#      is not in the data: the truth is inside the 2σ band at every point of the x = 0 slice, at
-#      a median z-score of 0.78. That is less of a coincidence than it looks. The assumed σ is
-#      what tells the evidence when to stop adding sources, so it sets the accuracy the fit
-#      settles at — and it also sets the width of the posterior. Both come out near a fifth of
-#      the assumed 0.5%, and they track each other because they have the same cause.
+#      too — candidate grids of 416, 1600 and 3552 points all select twelve sources in this same
+#      arrangement, none of them more than three boundary steps from its counterpart.
+#   5. THE ANSWER IS A POSTERIOR, and it errs on the safe side, as it should when the noise it is
+#      sized for is not in the data: the truth is inside the 2σ band at every point of the x = 0
+#      slice, at a median z-score of 0.34. The assumed σ is what tells the evidence when to stop
+#      adding sources, so it sets the accuracy the fit settles at — and it also sets the width of
+#      the posterior, a median standard deviation of 0.12% of ρgH against a median error of
+#      0.045%.
 #
 # Needs Plots.jl (not a dependency of this package): run from an environment where both
 # `using MethodOfFundamentalSolutions` and `using Plots` work.
@@ -193,9 +192,8 @@ candidates = grid_source_positions(bd; n = 41, scale = 5.0, clearance = 1.0)
 # `max_iters = 0` is what makes this Phase 1 AND NOTHING ELSE. A default
 # `VariationalBayesianSolver` call runs both phases back to back: it selects, and then falls
 # straight into the Algorithm 1 loop on the survivors, so its `elbo_history` is the two phases
-# concatenated and its answer is not the selection's. Setting the Phase-2 iteration budget to
-# zero stops it after the selection, at the exact per-column evidence maximizers Phase 1 found,
-# which is what section 3 then picks up.
+# concatenated. Setting the Phase-2 iteration budget to zero stops it after the selection, at the
+# exact per-column evidence maximizers Phase 1 found, which is what section 3 then picks up.
 solver_select = VariationalBayesianSolver(ard_threshold = 1e10, max_iters = 0, elbo_tol = 1e-9)
 t_select = @elapsed v_select = solve(Simulation(medium, bd;
     source_positions = candidates, particular_solution = ParticularGravity(), solver = solver_select))
@@ -211,8 +209,8 @@ err_select = stress_error(v_select)
 # Only `scale` and `n` were chosen above, so both deserve a measurement rather than an assertion.
 #
 # HOW FAR OUT the box reaches is the one that matters. A box only 1.3 times the block keeps the
-# deepest candidate 3.4 steps out and spends 59 sources to land SIX TIMES the error; opening it
-# to 5 times the block gets a better answer out of 12. A nearly uniform stress is cheap to build
+# deepest candidate 3.4 steps out and spends 59 sources to land NEARLY NINE TIMES the error;
+# opening it to 5 times the block gets a better answer out of 12. A nearly uniform stress is cheap to build
 # from far sources and expensive to build from near ones, which have to cancel across the block —
 # and with clean data that cost is visible in the error, where a noise realisation would hide it
 # under the noise floor.
@@ -225,9 +223,10 @@ for sc in (1.3, 2.0, 3.0, 5.0, 8.0)
 end
 
 # HOW FINE the grid is barely matters at all, which is the more interesting result: 416, 1600 and
-# 3552 candidates all select the SAME TWELVE sources. Phase 1 is not sampling a continuum, it is
-# finding a set of isolated evidence maxima, and once the grid resolves them a finer one has
-# nothing new to offer. (At 6244 candidates it starts keeping 19: the grid gets fine enough that
+# 3552 candidates all select TWELVE sources in the SAME ARRANGEMENT, none of them more than three
+# boundary steps from its counterpart on the 41 × 41 grid. Phase 1 is not sampling a continuum,
+# it is finding a set of isolated evidence maxima, and once the grid resolves them a finer one
+# has nothing new to offer. (At 6244 candidates it starts keeping 19: the grid gets fine enough that
 # neighbouring candidates are nearly interchangeable, and the selection splits single sources
 # across pairs of them without improving the field.)
 for gn in (21, 41, 61, 81)
@@ -235,7 +234,9 @@ for gn in (21, 41, 61, 81)
     t = @elapsed v = solve(Simulation(medium, bd; source_positions = cs, particular_solution = ParticularGravity(),
         solver = VariationalBayesianSolver(ard_threshold = 1e10, max_iters = 0, elbo_tol = 1e-9)))
     e = stress_error(v)
-    @info "candidate grid" n = gn candidates = length(cs) kept = length(v.fsol.positions) seconds = round(t, digits = 2) rms = round(sqrt(mean(e .^ 2)), sigdigits = 3)
+    # how far the selected sources are from those of the 41 × 41 grid, each from its nearest
+    shift = maximum(minimum(norm(p - q) for q in pos_select) for p in v.fsol.positions) / step
+    @info "candidate grid" n = gn candidates = length(cs) kept = length(v.fsol.positions) seconds = round(t, digits = 2) rms = round(sqrt(mean(e .^ 2)), sigdigits = 3) furthest_from_the_41_grid_layout_in_steps = round(shift, digits = 1)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -277,14 +278,49 @@ travel = [minimum(norm(b - a) for a in pos_select) / step for b in pos_move]
 
 @info "Phase 2 (move)" sources = length(pos_move) seconds = round(t_move, digits = 1) iterations = length(v_move.elbo_history) misfit_ratio = round(v_move.misfit_ratio, digits = 3) rms = round(sqrt(mean(err_move .^ 2)), sigdigits = 3) worst = round(maximum(err_move), sigdigits = 3) evidence_gained = round(v_move.elbo_history[end] - v_select.elbo_history[end], digits = 3) median_travel_in_steps = round(median(travel), digits = 2) max_travel_in_steps = round(maximum(travel), digits = 2)
 
-# Two things worth reading off this. Most of Phase 2's gain is the EM re-estimation of the
-# precisions, not the moving: holding the positions fixed already recovers nearly all of it, and
-# the M-step over χ adds the rest. And the EVIDENCE cannot see any of it — the bound ends within
-# 0.01 nat of where Phase 1 left it, while the true error falls by a quarter. Phase 1's per-column
-# precisions are the exact coordinate maximizers of the same bound, so there is very little left
-# for Phase 2 to win on the criterion it optimises; what it improves is the field BETWEEN the
-# sensors, which no boundary-data criterion measures.
+# What to read off this: Phase 2 bought NOTHING here, and both of its halves say so. The EM
+# re-estimation leaves the precisions where they are — Phase 1's per-column precisions are the
+# exact coordinate maximizers of the same bound, so they are already a fixed point of it — and the
+# M-step over χ accepts no step, so the bound, the sources and the field all end exactly where
+# Phase 1 left them. (An earlier version of this example had Phase 2 taking the error down by a
+# quarter. That was Phase 1's posterior being evaluated inaccurately, in a data-sized form which
+# `_coefficient_posterior` no longer takes once there are fewer columns than data rows, and not
+# anything Phase 2 did.)
 @info "what Phase 2 actually bought" rms_phase1 = round(sqrt(mean(err_select .^ 2)), sigdigits = 3) rms_precisions_only = round(sqrt(mean(err_fixed .^ 2)), sigdigits = 3) rms_precisions_and_positions = round(sqrt(mean(err_move .^ 2)), sigdigits = 3) worst_phase1 = round(maximum(err_select), sigdigits = 3) worst_precisions_only = round(maximum(err_fixed), sigdigits = 3) worst_precisions_and_positions = round(maximum(err_move), sigdigits = 3)
+
+# WHY DOES NO SOURCE MOVE? The M-step holds q(a) fixed and descends the expected misfit R in the
+# position of one source at a time, trying steps of 1/4 down to 1/512 of that source's distance
+# to the boundary. So measure how far each source COULD go: the largest step along the descent
+# direction of R, as a fraction of that distance, which still makes R smaller. It is 1/1024 for
+# the weaker lateral pair, just out of reach, and falls to 5e-10 for the strongest source. The
+# selected strengths are large and nearly cancel, so with them held fixed, moving any one source
+# spoils the cancellation at once, and the strongest sources are on the shortest leash.
+const MFS = MethodOfFundamentalSolutions
+model = MFS._working_model(Simulation(medium, bd; source_positions = pos_select,
+    particular_solution = ParticularGravity(), solver = solver_move), false)
+Φ = MFS._design(model, bd, pos_select, nothing)
+post = MFS._coefficient_posterior(Φ, v_select.prior_precisions, model.ĝ)
+
+# R with source j at χ, and every other source and q(a) as Phase 1 left them
+function misfit_with_source_at(j, χ)
+    Φχ = copy(Φ)
+    Φχ[:, 2j-1:2j] = MFS._design(model, bd, [χ], nothing)
+    return MFS._expected_misfit(Φχ, post, model.ĝ)
+end
+
+largest_step = map(eachindex(pos_select)) do j
+    χ = pos_select[j]; d = depth(χ); h = 1e-6 * d
+    G = SVector(ntuple(2) do c
+        (misfit_with_source_at(j, Base.setindex(χ, χ[c] + h, c)) -
+         misfit_with_source_at(j, Base.setindex(χ, χ[c] - h, c))) / 2h
+    end)
+    R0 = misfit_with_source_at(j, χ)
+    k = findfirst(k -> misfit_with_source_at(j, χ - (d / 2.0^k) * G / norm(G)) < R0, 1:50)
+    k === nothing ? 0.0 : 2.0^-k
+end
+strength = [norm(v_select.fsol.coefficients[2j-1:2j]) for j in eachindex(pos_select)]
+
+@info "why no source moved: the largest step that still decreases the misfit, over the distance to the boundary" for_the_most_mobile_source = maximum(largest_step) for_the_strongest_source = round(largest_step[argmax(strength)], sigdigits = 2) smallest_step_the_descent_tries = 1 / 512 largest_strength = round(maximum(strength), sigdigits = 3) stress_scale = round(σ_scale, sigdigits = 3)
 
 # ---------------------------------------------------------------------------------------------
 # 4. WHERE THE EVIDENCE PUT THE SOURCES
@@ -311,11 +347,7 @@ end
 #     Phase 1 scores EXACTLY zero, which is worth pausing on: the selection is a sequence of
 #     greedy discrete decisions with no notion of symmetry in it, and it recovers the symmetry of
 #     the problem anyway, because with clean data two mirror-image candidates have identical
-#     evidence and both get taken. Phase 2's position M-step then loses some of it. That is a
-#     limitation of the M-step rather than of the model: it descends on one source at a time, so
-#     a symmetric pair is never moved as a pair, and the lateral pair sits in the flattest
-#     direction the misfit has — moving one of them barely changes the field, which is exactly
-#     why the descent is free to.
+#     evidence and both get taken. Phase 2, which moves nothing here, leaves it at zero.
 asymmetry(pos) = maximum(minimum(norm(SVector(-p[1], p[2]) - q) for q in pos) for p in pos) / step
 @info "symmetry about x = 0, in boundary steps" phase1 = round(asymmetry(pos_select), sigdigits = 3) phase2 = round(asymmetry(pos_move), sigdigits = 3)
 
@@ -324,12 +356,14 @@ asymmetry(pos) = maximum(minimum(norm(SVector(-p[1], p[2]) - q) for q in pos) fo
 # ---------------------------------------------------------------------------------------------
 # `field_std` propagates the coefficient posterior to the field, so every point of the block
 # carries a standard deviation on its stress. That standard deviation is sized for the assumed
-# 0.5% sensor noise, and the data do not contain it, so there is no reason in principle for it to
-# match the error actually made — and yet it does, to within 25%. The assumed σ is the quantity
-# that tells the evidence when adding another source stops being worth it, so it sets the
-# accuracy the fit settles at; it also sets the width of the posterior. Both land near a fifth of
-# it. The band would only be badly wrong if the two mechanisms came apart — which is what a
-# geometry error, an unmodelled load or a boundary the sources cannot represent would do.
+# 0.5% sensor noise, and the data do not contain it, so it has no reason to match the error
+# actually made, and it does not: on the x = 0 slice it is nearly three times larger, a median
+# 0.12% of ρgH against a median error of 0.045%. That is the safe side to err on, and the truth
+# is inside the 2σ band at every point of the slice. The assumed σ still sets both numbers: it
+# tells the evidence when adding another source stops being worth it, which sets the accuracy
+# the fit settles at, and it sets the width of the posterior. What this example cannot show is
+# whether the band stays wide enough once the noise really is in the data: that takes noise
+# realisations, which were left out here on purpose.
 z_slice = map(slice_pts) do p
     s = field_std(TractionType(), v_move, p, SVector(0.0, 1.0))[2]
     (abs(stress(v_move, p)[3] - σyy_exact(p[2])) / s, s)

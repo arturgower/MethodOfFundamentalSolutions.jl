@@ -274,39 +274,48 @@ source distance and tolerance"*. Tikhonov gets there with `relative_source_dista
 | | sources | chosen by hand | interior rms | interior worst | on the x = 0 slice |
 |---|---|---|---|---|---|
 | Tikhonov, offset 1.24 | 80 | offset **and** tolerance | 9.9% | 38.4% | 3.8% |
-| variational, Phase 1 alone | 12 of 1600 | nothing | 0.183% | 0.474% | 0.146% |
-| variational, Phase 1 + 2 | **12** | nothing | **0.136%** | **0.362%** | **0.113%** |
+| variational, Phase 1 alone | **12** of 1600 | nothing | **0.137%** | **0.404%** | **0.085%** |
+| variational, Phase 1 + 2 | 12 | nothing | 0.137% | 0.404% | 0.085% |
 
 Phase 1 is run **on its own** with `max_iters = 0` — a default `VariationalBayesianSolver` call
 selects and then falls straight into the Algorithm 1 loop, so its `elbo_history` is the two phases
-concatenated and its answer is not the selection's. It stops after 63 actions. Phase 2 is then a
-second solve entered at the positions *and* precisions Phase 1 finished with
-(`select_sources_flag = false`, `prior_variance = 1 ./ vsol.prior_precisions`).
+concatenated. It stops after 63 actions. Phase 2 is then a second solve entered at the positions
+*and* precisions Phase 1 finished with (`select_sources_flag = false`,
+`prior_variance = 1 ./ vsol.prior_precisions`), and on this problem it changes nothing; see below.
 
 ![total field against the true solution](square-stress/gravity_square_field.png)
 
 The middle panel below is the honest version of the same picture: at this accuracy the predicted
 and exact σ_yy curves are indistinguishable, so the slice is worth looking at only with the exact
-solution subtracted. The variational error never exceeds 0.12% of ρgH anywhere on the slice, with a
+solution subtracted. The variational error never exceeds 0.14% of ρgH anywhere on the slice, with a
 ±2σ posterior band that covers the truth everywhere, while the hand-tuned Tikhonov fit sits
 1.8–3.4% high along all of it — a systematic offset, not noise.
 
 ![the x = 0 slice](square-stress/gravity_square_slice.png)
 
-### What Phase 2 buys, and what the evidence can see
+### Phase 2 finds nothing left to do
 
 | | interior rms | interior worst |
 |---|---|---|
-| Phase 1 | 0.183% | 0.474% |
-| + EM re-estimation of the precisions | 0.140% | 0.413% |
-| + the M-step over the positions | **0.136%** | **0.362%** |
+| Phase 1 | 0.137% | 0.404% |
+| + EM re-estimation of the precisions | 0.137% | 0.404% |
+| + the M-step over the positions | 0.137% | 0.404% |
 
-Most of the gain is the precision update rather than the moving; the position M-step slides the
-sources a median 0.19 and at most 1.3 boundary steps off the grid and takes the worst point down a
-further 12%. What is worth noting is that **the evidence cannot see any of it**: the bound ends
-within 0.01 nat of where Phase 1 left it, because Phase 1's per-column precisions already maximize
-that same bound coordinate-wise. What Phase 2 improves is the field *between* the sensors, and no
-criterion evaluated *on* the sensors measures that.
+The bound, the sources and the field all end exactly where Phase 1 left them, and both halves of
+Phase 2 say why. The EM re-estimation cannot move the precisions: Phase 1's per-column precisions
+are the exact coordinate maximizers of the same bound, so they are already a fixed point of it. And
+the M-step over the positions **accepts no step**. It holds q(a) fixed and descends the expected
+misfit in the position of one source at a time, trying steps of 1/4 down to 1/512 of that source's
+distance to the boundary. The selected strengths are large — up to 1100 against a stress scale ρgH
+of 4.9 — and nearly cancel, so moving any one source with the strengths held fixed spoils the
+cancellation at once. Measured along the descent direction, the largest step that still decreases
+the misfit is 1/1024 of the distance for the weaker lateral pair, just out of reach, and falls to
+5×10⁻¹⁰ for the strongest source.
+
+(An earlier version of this example had Phase 2 taking the rms down by a quarter, most of it
+credited to the EM re-estimation. That was Phase 1's posterior being evaluated inaccurately, in a
+data-sized form which `_coefficient_posterior` no longer takes once there are fewer columns than
+data rows, and not anything Phase 2 did.)
 
 ### The layout is a physical construction, and it is symmetric
 
@@ -322,17 +331,17 @@ The problem is symmetric about x = 0 and, with the noise realisation gone, so is
 measured as the distance from each source's mirror image to the nearest other source, **Phase 1
 scores exactly zero**. That is worth pausing on — the selection is a sequence of greedy discrete
 decisions with no notion of symmetry in it, and it recovers the problem's symmetry anyway, because
-two mirror-image candidates have identical evidence and both get taken. Phase 2's position M-step
-then loses 0.7 steps of it: it descends on one source at a time, so a symmetric pair is never moved
-as a pair, and the lateral pair sits in the flattest direction the misfit has.
+two mirror-image candidates have identical evidence and both get taken. Phase 2, which moves
+nothing here, leaves it at zero.
 
 The layout is a property of the problem rather than of the grid — 416, 1600 and 3552 candidates
-all select the **same twelve** sources:
+all select **twelve sources in the same arrangement**, none of them more than three boundary steps
+from its counterpart on the 41 × 41 grid:
 
 | candidate grid | candidates | sources kept | interior rms |
 |---|---|---|---|
 | 21 × 21 | 416 | 12 | 0.219% |
-| 41 × 41 | 1600 | 12 | 0.183% |
+| 41 × 41 | 1600 | 12 | 0.137% |
 | 61 × 61 | 3552 | 12 | 0.137% |
 | 81 × 81 | 6244 | 19 | 0.151% |
 
@@ -345,25 +354,27 @@ How far out the box reaches is the setting that does matter:
 |---|---|---|---|---|
 | 1.3× | 538 | 59 | 3.4 | 1.18% |
 | 2× | 1202 | 30 | 10.5 | 0.207% |
-| 3× | 1460 | 21 | 17.4 | 0.181% |
-| 5× | 1600 | **12** | 42.0 | 0.183% |
+| 3× | 1460 | 21 | 17.4 | 0.182% |
+| 5× | 1600 | **12** | 42.0 | 0.137% |
 | 8× | 1656 | **10** | 73.5 | 0.094% |
 
-A box only 1.3 times the block spends 59 sources to land six times the error. A uniform stress is
-cheap to build from far sources and expensive from near ones, which have to cancel each other
-across the block — and with clean data that cost shows up in the error, where a noise realisation
-would hide it under the noise floor.
+A box only 1.3 times the block spends 59 sources to land nearly nine times the error of the 5×
+box. A uniform stress is cheap to build from far sources and expensive from near ones, which have
+to cancel each other across the block — and with clean data that cost shows up in the error, where
+a noise realisation would hide it under the noise floor.
 
-### The posterior stays calibrated even though the noise is not there
+### The posterior errs on the safe side when the noise is not there
 
 On the x = 0 slice the truth lies inside the ±2σ band at **every** point, at a median z-score of
-0.78, and the median posterior standard deviation (0.123% of ρgH) sits within 25% of the median
-true error (0.099%). That is less of a coincidence than it looks: the assumed σ is what tells the
-evidence when to stop adding sources, so it sets the accuracy the fit settles at, and it also sets
-the width of the posterior — both land near a fifth of the assumed 0.5%. The right-hand panel below
-shows the same thing on the boundary: the variational residual sits about six times below the
-assumed noise across all 80 sensors, while the hand-tuned Tikhonov fit misses by 17× at the
-corners.
+0.34: the median posterior standard deviation (0.122% of ρgH) is nearly three times the median
+true error (0.045%). That is the side to err on, and the expected one, since the band allows for a
+0.5% noise that the data do not contain. The assumed σ still sets both numbers: it tells the
+evidence when to stop adding sources, which sets the accuracy the fit settles at, and it sets the
+width of the posterior. What this example cannot show is whether the band stays wide enough once
+the noise really is in the data; that takes noise realisations, which were left out here on
+purpose. The right-hand panel below shows the fit on the boundary: the variational residual sits
+about six times below the assumed noise at a typical sensor, and at least twice below at every
+one, while the hand-tuned Tikhonov fit misses by 17× at the corners.
 
 ![the bound and the boundary residual](square-stress/gravity_square_evidence.png)
 

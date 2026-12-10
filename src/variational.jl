@@ -26,12 +26,15 @@
 # where W is a left square root of the noise precision (Σ⁻¹ = WᵀW) and Γ = VᵀV is the extra
 # coefficient precision from the boundary uncertainty, eq. (Gamma): the coefficient posterior,
 # the expected misfit and the per-column evidence factors are then plain least-squares
-# expressions in Φ and ĝ. Since the basis is typically overcomplete, Phase 2 evaluates every
-# posterior in the data-sized Woodbury form of eqs. (posterior_mean_woodbury)-
-# (posterior_covariance_woodbury): the K × K precision ΦᵀΦ + diag α is never formed, and the
-# only Cholesky is of a P × P matrix, P being the number of rows of Φ. Phase 1 goes the other
-# way round — its active set is far smaller than P — and works with the k × k precision of the
-# active columns alone; see `_select_columns`.
+# expressions in Φ and ĝ. Phase 2 evaluates every posterior with `_coefficient_posterior`, which
+# picks its form by the shape of Φ. While the basis is overcomplete, K > P, it takes the
+# data-sized Woodbury form of eqs. (posterior_mean_woodbury)-(posterior_covariance_woodbury):
+# the K × K precision ΦᵀΦ + diag α is never formed, and the only Cholesky is of a P × P matrix,
+# P being the number of rows of Φ. With K ≤ P, as after the selection of Phase 1, it solves the
+# K-column least-squares problem by QR instead: cheaper there, and the only one of the two
+# that stays accurate when the prior variances are large. Phase 1 itself, whose active set is
+# far smaller than P, works with the k × k precision of the active columns alone; see
+# `_select_columns`.
 
 """
     VariationalBayesianSolver <: AbstractSolver
@@ -276,7 +279,7 @@ BoundaryFactor(sx2::Vector{Float64}) = BoundaryFactor(
 )
 
 # The coefficient factor q(a) = N(mean, cov), with the log-determinant of the covariance the
-# bound needs (which the Woodbury form of `_coefficient_posterior` returns for free).
+# bound needs (which either form of `_coefficient_posterior` returns for free).
 struct CoefficientPosterior
     mean::Vector{Float64}
     cov::Matrix{Float64}
@@ -424,9 +427,9 @@ end
 # Dim × Dim diagonal blocks Σδx^(i) of Σδx contribute and, with the K × Dim gradient block
 # G_r of data row r and its sensor i(r), Γ = Σ_r w_r G_r Σδx^(i(r)) G_rᵀ. Factoring each
 # block as L_i L_iᵀ gives Γ = VᵀV with the Dim rows √w_r L_i(r)ᵀ G_rᵀ of V per data row r.
-# Γ is only ever needed through this factor, so it is never formed: that keeps the
-# coefficient posterior in its data-sized form, and costs O(Nr Dim² K) instead of the
-# O(Nr Dim² K²) of accumulating the K × K matrix.
+# Γ is only ever needed through this factor, so it is never formed: its rows are appended to
+# the design Φ, which is all the coefficient posterior works from, and that costs
+# O(Nr Dim² K) instead of the O(Nr Dim² K²) of accumulating the K × K matrix.
 function _gamma_factor(model::WorkingModel, gradM::AbstractArray, boundary::BoundaryFactor)
     N, K, Dim = size(gradM)
     w, row_sensor, Σδx = model.w, model.row_sensor, boundary.cov
@@ -489,18 +492,48 @@ end
 # ------------------------------------------------------------------------------------
 
 # E-step I, eq. (vb_coefficient_update), on the whitened augmented model:
-# Σ_post = (ΦᵀΦ + diag α)⁻¹ and μ_post = Σ_post Φᵀ ĝ, evaluated in the data-sized Woodbury
-# form of eq. (posterior_covariance_woodbury). With the diagonal prior A = diag α,
-#   Σ_post = A⁻¹ - A⁻¹Φᵀ (I + Φ A⁻¹ Φᵀ)⁻¹ Φ A⁻¹,   log|Σ_post| = -log|I + Φ A⁻¹ Φᵀ| - Σᵢ log αᵢ
-# (the log-determinant by the matrix determinant lemma). The only factorization is of the
-# P × P matrix I + Φ A⁻¹ Φᵀ, P being the number of rows of Φ.
+# Σ_post = (ΦᵀΦ + diag α)⁻¹ and μ_post = Σ_post Φᵀ ĝ. Both forms below work in units of the
+# prior: with A = diag α, â = A^{1/2} a and Φ̂ = Φ A^{-1/2}, so that Σ̂ = (I + Φ̂ᵀΦ̂)⁻¹,
+# Σ_post = A^{-1/2} Σ̂ A^{-1/2} and log|Σ_post| = log|Σ̂| - Σᵢ log αᵢ.
+#
+#   * K ≤ P, no more columns than rows of Φ, as after the selection of Phase 1.
+#     A QR factorization of the regularized least-squares problem min ‖ĝ - Φ̂â‖² + ‖â‖², that is
+#     of [Φ̂; I], gives Σ̂ = R⁻¹R⁻ᵀ and log|Σ̂| = -2 Σᵢ log|Rᵢᵢ|. Nothing is subtracted, and
+#     Φ̂ᵀΦ̂ is never formed.
+#   * K > P, an overcomplete basis. The data-sized Woodbury form of eq.
+#     (posterior_covariance_woodbury): with LLᵀ = I + Φ̂Φ̂ᵀ, the only factorization and of a
+#     P × P matrix, and Y = L⁻¹Φ̂,
+#         Σ̂ = I - YᵀY,   μ̂ = Yᵀ(L⁻¹ĝ),   log|Σ̂| = -log|I + Φ̂Φ̂ᵀ|
+#     (the log-determinant by the matrix determinant lemma).
+#
+# The Woodbury covariance is the prior minus what the data remove from it, so it is accurate
+# only relative to the prior. That is harmless while the basis is overcomplete and the prior
+# variances moderate. After selection it is not: the few sources that survive have prior
+# variances many orders of magnitude above their posterior ones, and the difference keeps few
+# digits, or none, in the well-determined directions, which are the ones a field prediction
+# needs. Hence the first form there. Hence also the mean of the second form from its own
+# solve, never as Σ_post Φᵀĝ, which multiplies whatever the subtraction lost by the size of
+# Φᵀĝ.
 function _coefficient_posterior(Φ::AbstractMatrix, α::AbstractVector, ĝ::AbstractVector)
-    αinv = 1 ./ α
-    ΦA = Φ .* transpose(αinv)                  # Φ A⁻¹, P × K
-    C = _safe_cholesky(ΦA * transpose(Φ) + I)  # I + Φ A⁻¹ Φᵀ, P × P
-    Σpost = Matrix(Symmetric(Diagonal(αinv) - transpose(ΦA) * (C \ ΦA)))
-    logdetΣ = -logdet(C) - sum(log, α)
-    return CoefficientPosterior(Σpost * (transpose(Φ) * ĝ), Σpost, logdetΣ)
+    P, K = size(Φ)
+    s = 1 ./ sqrt.(α)                          # prior standard deviations
+    Φs = Φ .* transpose(s)                     # Φ̂ = Φ A^{-1/2}, P × K
+
+    if K <= P
+        F = qr(vcat(Φs, Matrix{eltype(Φs)}(I, K, K)))
+        μ = s .* (F \ vcat(ĝ, zeros(eltype(ĝ), K)))
+        Rinv = s .* Matrix(inv(UpperTriangular(F.R)))           # A^{-1/2} R⁻¹
+        Σpost = Matrix(Symmetric(Rinv * transpose(Rinv)))
+        logdetΣ = -2 * sum(log ∘ abs, diag(F.R)) - sum(log, α)
+    else
+        C = _safe_cholesky(Φs * transpose(Φs) + I)              # I + Φ̂Φ̂ᵀ, P × P
+        Y = C.L \ Φs
+        μ = s .* (transpose(Y) * (C.L \ ĝ))
+        Ys = Y .* transpose(s)                                  # Y A^{-1/2}
+        Σpost = Matrix(Symmetric(Diagonal(s .^ 2) - transpose(Ys) * Ys))
+        logdetΣ = -logdet(C) - sum(log, α)
+    end
+    return CoefficientPosterior(μ, Σpost, logdetΣ)
 end
 
 # The noise-weighted expected misfit R of eq. (R) on the whitened augmented model:
@@ -717,9 +750,9 @@ end
 #
 #   * Woodbury the other way round, C⁻¹ = I - Φ_A Σ Φ_Aᵀ with the k × k posterior covariance
 #     Σ = (Φ_AᵀΦ_A + A)⁻¹ of the k active columns, whose precision the Gram rows B = Φ_Aᵀ Φ
-#     already hold. Selection keeps k ≪ P, the opposite of the regime the data-sized form of
-#     `_coefficient_posterior` is written for. This alone brings S, Q down to the O(k²K) of
-#     `_sq_factors`;
+#     already hold. Selection keeps k ≪ P, the opposite of the overcomplete regime in which
+#     `_coefficient_posterior` takes its data-sized form. This alone brings S, Q down to the
+#     O(k²K) of `_sq_factors`;
 #   * S and Q are then not rebuilt at all but carried by the rank-1 recurrence of Tipping &
 #     Faul — the step the "fast" in fast marginal likelihood refers to. An action changes C
 #     by the rank-1 term (1/α_new - 1/α_old) φᵢφᵢᵀ, so by Sherman-Morrison every factor
