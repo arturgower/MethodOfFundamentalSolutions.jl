@@ -163,6 +163,9 @@ end
 mean_points(bd::BoundaryData) = mean_points(bd.boundary_shape)
 mean_normals(bd::BoundaryData) = mean_normals(bd.boundary_shape)
 
+mean_points(bds::Tuple) = reduce(vcat, map(mean_points, bds))
+mean_normals(bds::Tuple) = reduce(vcat, map(mean_normals, bds))
+
 import MultipleScattering: name
 name(shape::BoundaryShape) = "BoundaryShape"
 name(shape::BoundaryData) = "BoundaryData"

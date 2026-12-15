@@ -105,6 +105,18 @@ function field(medium::P, bd::BoundaryData, psol::PS) where {P <: PhysicalMedium
     end
 end
 
+
+function field(medium::P, bds::Tuple, psol::PS) where {P <: PhysicalMedium, PS <: AnyParticularSolution}
+
+    fields = map(bds) do bd
+        field(medium, bd, psol)
+    end
+
+    return reduce(vcat, fields)
+end
+
+
+
 """
     field_covariance(field_type, fsol::FundamentalSolution, x, outward_normal = ones(length(x)))
 
